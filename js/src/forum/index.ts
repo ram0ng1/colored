@@ -1,7 +1,9 @@
 import { extend } from 'flarum/common/extend';
 import app from 'flarum/common/app';
+import Page from 'flarum/common/components/Page';
 import DiscussionHero from 'flarum/forum/components/DiscussionHero';
 import DiscussionListItem from 'flarum/forum/components/DiscussionListItem';
+import DiscussionPage from 'flarum/forum/components/DiscussionPage';
 import sortTags from 'ext:flarum/tags/common/utils/sortTags';
 import isDark from 'flarum/common/utils/isDark';
 
@@ -37,6 +39,23 @@ function clearColor(): void {
   applyColor(null);
 }
 
+function tagColor(discussion: any): string | null {
+  const tags = sortTags((discussion?.tags?.() as any[]) || []);
+  return tags.length ? (tags[0] as any).color() || null : null;
+}
+
+// The discussion being opened, if the list already put it in the store.
+// The route param is the slug ("123-title") or the bare id, so match both,
+// the same way core's DiscussionPage.prefetchPosts() does.
+function discussionFromRoute(): any | null {
+  const idParam = m.route.param('id');
+  if (!idParam) return null;
+
+  const id = String(idParam).split('-')[0];
+
+  return app.store.all('discussions').find((d: any) => d.slug() === idParam || d.id() === idParam || d.id() === id) || null;
+}
+
 app.initializers.add('ramon-colored', () => {
   // NOTE: app.forum is NOT yet set during initialize() — it's set after in boot().
   // Use app.beforeMount() for one-time setup that needs app.forum.
@@ -46,31 +65,32 @@ app.initializers.add('ramon-colored', () => {
     document.documentElement.setAttribute('data-colored-border', borderStyle);
   });
 
-  // Patch DiscussionListItem.view:
-  //   1. inject --item-tag-color for border LESS rules
-  //   2. call applyColor on click so colors swap before the discussion page loads
+  // Inject --item-tag-color on each card for the border LESS rules.
+  // Colors are NOT applied on click anymore: doing so recolored the page the
+  // user was still looking at (buttons, header) before the discussion loaded.
   extend(DiscussionListItem.prototype, 'view', function (vdom) {
-    const tags = sortTags((this.attrs.discussion?.tags() as any[]) || []);
-    const color: string | null = tags.length ? (tags[0] as any).color() : null;
+    const color = tagColor(this.attrs.discussion);
     if (!color || !vdom?.attrs) return;
 
     vdom.attrs.style = { ...(vdom.attrs.style || {}), '--item-tag-color': color };
-
-    const prev = vdom.attrs.onclick;
-    vdom.attrs.onclick = (e: MouseEvent) => {
-      applyColor(color);
-      if (typeof prev === 'function') (prev as Function).call(this, e);
-    };
   });
 
-  // Apply color before the first DOM paint of the discussion hero
+  // Every page decides its colors when it is created, in the same render that
+  // replaces the previous page, so nothing changes color before navigation.
+  // A discussion opened from the list is already in the store, so its tag
+  // color is applied right away instead of waiting for the API response.
+  extend(Page.prototype, 'oninit', function () {
+    applyColor(this instanceof DiscussionPage ? tagColor(discussionFromRoute()) : null);
+  });
+
+  // Discussions that were not in the store get their color once the hero renders.
   extend(DiscussionHero.prototype, ['oninit', 'onupdate'], function () {
-    const tags = sortTags((this.attrs.discussion?.tags() as any[]) || []);
-    applyColor(tags.length ? (tags[0] as any).color() : null);
+    applyColor(tagColor(this.attrs.discussion));
   });
 
-  // Restore default colors when leaving the discussion page
-  extend(DiscussionHero.prototype, 'onremove', function () {
-    clearColor();
+  // Fallback for routes whose component does not extend Page. Mithril creates
+  // the next page before removing this one, so skip when it is a discussion too.
+  extend(DiscussionPage.prototype, 'onremove', function () {
+    if (!app.current?.matches(DiscussionPage)) clearColor();
   });
 });
